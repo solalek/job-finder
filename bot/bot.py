@@ -150,6 +150,14 @@ class HHJobBot:
         except OSError:
             logging.exception("Не удалось сохранить %s", self.config.seen_file)
 
+    def _dump_json(self, file_name: str, data: Any) -> None:
+        base_dir = self.config.seen_file.parent or Path(".")
+        out_path = base_dir / file_name
+        try:
+            out_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        except OSError:
+            logging.exception("Не удалось сохранить %s", out_path)
+
     @staticmethod
     def _vacancy_text_blob(vacancy: dict[str, Any]) -> str:
         name = vacancy.get("name", "")
@@ -238,6 +246,20 @@ class HHJobBot:
             return raw
 
     @staticmethod
+    def _format_work_mode(vacancy: dict[str, Any]) -> str:
+        work_format = vacancy.get("work_format")
+        if isinstance(work_format, list) and work_format:
+            names = [str(item.get("name", "")).strip() for item in work_format if isinstance(item, dict)]
+            names = [name for name in names if name]
+            if names:
+                return ", ".join(names)
+        if isinstance(work_format, dict):
+            name = str(work_format.get("name", "")).strip()
+            if name:
+                return name
+        return "Не указан"
+
+    @staticmethod
     def _chunked(items: list[dict[str, Any]], chunk_size: int) -> list[list[dict[str, Any]]]:
         return [items[i : i + chunk_size] for i in range(0, len(items), chunk_size)]
 
@@ -260,6 +282,7 @@ class HHJobBot:
             "company": (vacancy.get("employer") or {}).get("name", ""),
             "city": (vacancy.get("area") or {}).get("name", ""),
             "schedule": (vacancy.get("schedule") or {}).get("name", ""),
+            "work_mode": self._format_work_mode(vacancy),
             "salary": self._format_salary(vacancy.get("salary")),
             "published_at": self._format_dt(vacancy.get("published_at")),
             "requirement": (vacancy.get("snippet") or {}).get("requirement", ""),
@@ -296,6 +319,7 @@ class HHJobBot:
 
     def analyze_vacancies(self, vacancies: list[dict[str, Any]]) -> list[dict[str, Any]]:
         prepared = [self._to_ai_payload(v) for v in vacancies]
+        self._dump_json("last_ai_input.json", prepared)
         results: list[dict[str, Any]] = []
         chunks = self._chunked(prepared, self.config.openrouter_batch_size)
 
@@ -304,6 +328,7 @@ class HHJobBot:
             chunk_result = self._analyze_chunk(chunk)
             results.extend(chunk_result)
 
+        self._dump_json("last_ai_output.json", results)
         return results
 
     def send_telegram_message(self, text: str) -> None:
@@ -338,6 +363,7 @@ class HHJobBot:
             reason = html.escape(str(item.get("reason", "-")))
             company = html.escape(str((source.get("employer") or {}).get("name", "Не указана")))
             city = html.escape(str((source.get("area") or {}).get("name", "Не указан")))
+            work_mode = html.escape(self._format_work_mode(source))
             link = html.escape(str(source.get("alternate_url", "")))
 
             text = (
@@ -347,6 +373,7 @@ class HHJobBot:
                 f"Причина: {reason}\n"
                 f"Компания: {company}\n"
                 f"Город: {city}\n"
+                f"Формат работы: {work_mode}\n"
                 f"Ссылка: {link}"
             )
             self._send_telegram_chunks(text)
@@ -355,7 +382,9 @@ class HHJobBot:
 
     def run_once(self) -> int:
         filtered_vacancies = self.fetch_vacancies()
+        self._dump_json("last_filtered_vacancies.json", filtered_vacancies)
         new_vacancies = [v for v in filtered_vacancies if str(v.get("id")) not in self.seen_ids]
+        self._dump_json("last_new_vacancies.json", new_vacancies)
 
         if not new_vacancies:
             return 0
@@ -372,6 +401,15 @@ class HHJobBot:
             f"Готово: найдено {len(new_vacancies)} новых вакансий по фильтру, "
             f"после AI-оценки отправлено {sent_count}."
         )
+
+        if sent_count == 0 and new_vacancies:
+            top_titles = ", ".join((v.get("name") or "Без названия") for v in new_vacancies[:5])
+            self.send_telegram_message(
+                "AI отфильтровал все вакансии как неподходящие. "
+                f"Примеры: {html.escape(top_titles)}. "
+                "Сохранил debug JSON в /data: last_filtered_vacancies.json, "
+                "last_new_vacancies.json, last_ai_input.json, last_ai_output.json"
+            )
 
         return sent_count
 

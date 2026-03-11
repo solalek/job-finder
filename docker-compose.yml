@@ -6,7 +6,7 @@ services:
       dockerfile: Dockerfile
     container_name: hh-bot
     env_file: [./bot/.env]
-    volumes: [hh-bot-data:/data]
+    volumes: [./data:/data]
     restart: unless-stopped
 volumes:
   hh-bot-data:

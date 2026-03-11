@@ -1,3 +1,4 @@
 .env
 bot/__pycache__/*
 bot/.env
+data/*
